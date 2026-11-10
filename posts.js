@@ -23,6 +23,124 @@ const POST_FILTERS = [
 
 const BLOG_POSTS = [
     {
+        id: 7,
+        date: 'Nov 10, 2026', tag: 'Dev Log', tags: ['devlog'],
+        title: 'Building a real-time queue for barbershops: what works, and the race conditions I found in my own code',
+        excerpt: 'How Door Meen works under the hood: ASP.NET Core, PostgreSQL, SignalR and a React web and mobile client, plus an honest audit of the concurrency problems I still have to fix.',
+        links: [],
+        body: `
+            <p>Door Meen is a queue app for barbershops. A customer opens a link, joins the line from their phone, and watches their turn update live. The barber manages the line with a PIN, no account needed.</p>
+            <p>It started from a boring, real problem: everyone sits in a waiting room, nobody knows their turn, and some people give up and leave. This post is how it's built, and, because I think that's the more useful part, an audit of the concurrency problems I found by reading my own code.</p>
+
+            <h4>The Stack</h4>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr><th>Layer</th><th>Technology</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>API</td><td>ASP.NET Core 8, Entity Framework Core 9, Npgsql</td></tr>
+                        <tr><td>Database</td><td>PostgreSQL</td></tr>
+                        <tr><td>Real-time</td><td>ASP.NET Core SignalR</td></tr>
+                        <tr><td>Web</td><td>React 19, Vite, TypeScript, Tailwind</td></tr>
+                        <tr><td>Mobile</td><td>React Native with Expo</td></tr>
+                        <tr><td>Hosting</td><td>Vercel (web), Render (API)</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p>Customers never create an account. The owner logs in with a PIN and gets a JWT.</p>
+
+            <h4>Two tables, and positions are never stored</h4>
+            <p>The data model is deliberately small: <code>Queues</code> and <code>queue_customers</code>, with a composite index on <code>(QueueId, State, CreatedAt)</code> because that is exactly how the queue is read.</p>
+            <p>The decision I'm happiest with is that <strong>a customer's position is never stored</strong>. The server returns the active customers ordered by "in progress first, then <code>CreatedAt</code>", and the client computes the position:</p>
+            <pre><code>const waitingOnly = users.filter(x =&gt; x.State === "waiting");
+const pos = waitingOnly.findIndex(x =&gt; x.Id === u.Id);</code></pre>
+            <p>When someone leaves, the row is deleted and everyone behind them moves up automatically. There is no "renumber the queue" logic that could go wrong halfway.</p>
+
+            <h4>Joining safely: a Serializable transaction</h4>
+            <p>Two customers joining at the same moment is the classic way to break a "maximum capacity" rule or to register the same phone number twice. So joining runs inside a Serializable transaction:</p>
+            <pre><code>await using var tx = await _db.Database.BeginTransactionAsync(IsolationLevel.Serializable);
+// check capacity and duplicate phone/email, then insert
+_db.QueueCustomers.Add(customer);
+await _db.SaveChangesAsync();
+await tx.CommitAsync();
+await _hub.Clients.Group(queueId).SendAsync("CustomerJoined",
+    new { customer.Id, customer.QueueId, customer.Name, customer.State, customer.CreatedAt });</code></pre>
+            <p>Around it:</p>
+            <ul>
+                <li>Input validation: a name up to 60 characters, a phone number of exactly 10 digits, an optional valid email.</li>
+                <li>A duplicate check on phone or email within the same queue.</li>
+                <li>Rate limiting on the public endpoint: 3 requests per minute.</li>
+            </ul>
+            <p>I originally had email verification before a customer entered the queue. I removed it. People standing in a shop won't check their inbox, and the friction killed the whole idea. The trade-off is real: without verification, the protection against fake entries is only the phone format, the duplicate check and the rate limit.</p>
+
+            <h4>Customer identity without accounts</h4>
+            <p>When a customer joins, the server returns a 6-digit token, stores only its BCrypt hash, and the client keeps the raw token in <code>localStorage</code> (web) or MMKV (mobile). After a reload, the client recognizes its own row by looking for that token, and shows "Snooze" and "Cancel". Cancelling sends the token in a header and the server verifies it against the hash.</p>
+            <p>It is lightweight, and it means no signup screen between a customer and a haircut.</p>
+
+            <h4>A small state machine with guard clauses</h4>
+            <p>Entries are either <code>waiting</code> or <code>in_progress</code>. Served customers are deleted. Each transition checks the current state before it changes anything:</p>
+            <pre><code>if (customer.State == "in_progress")
+    return; // calling the same customer twice is a no-op
+if (customer.State != "waiting")
+    throw new ValidationException("Can't perform this operation unless customer is 'waiting'.");
+customer.State = "in_progress";
+await _db.SaveChangesAsync();</code></pre>
+            <p>That makes a double tap harmless. For the "customer cancels while the barber serves them" case, the delete paths catch <code>DbUpdateConcurrencyException</code>, because the row being already gone just means someone else won the race:</p>
+            <pre><code>catch (DbUpdateConcurrencyException)
+{
+    // Customer was likely already handled by another request. Ignore gracefully.
+}</code></pre>
+
+<h4>Real-time with SignalR</h4>
+            <p>Each queue is a SignalR group keyed by its <code>queueId</code>. Clients call <code>JoinQueueGroup(queueId)</code> when the page opens and the server broadcasts to the group:</p>
+            <pre><code>public class QueueHub : Hub
+{
+    public async Task JoinQueueGroup(string queueId) =&gt;
+        await Groups.AddToGroupAsync(Context.ConnectionId, queueId);
+
+    public async Task LeaveQueueGroup(string queueId) =&gt;
+        await Groups.RemoveFromGroupAsync(Context.ConnectionId, queueId);
+}</code></pre>
+            <p>The events are <code>CustomerJoined</code>, <code>CustomerLeft</code>, <code>CustomerStatusChanged</code>, <code>CustomerServed</code> and <code>MessageUpdated</code>. Two details I'm careful about:</p>
+            <ul>
+                <li><strong>Privacy:</strong> phone numbers and emails are never in a broadcast. The payloads carry only an id, a name, a state and a timestamp. Only the authenticated owner endpoint returns phone numbers.</li>
+                <li><strong>Idempotent client handlers:</strong> a join is deduplicated by id, and leave and served events are simple filters, so receiving one twice changes nothing.</li>
+            </ul>
+            <pre><code>onCustomerJoined: (c) =&gt;
+  setCustomers(prev =&gt; prev.some(x =&gt; x.Id === c.Id) ? prev : sortUsers([...prev, c])),</code></pre>
+
+            <h4>The audit: race conditions I found in my own code</h4>
+            <p>I asked an agent to answer technical questions about the codebase, with file paths as evidence, and tell me when something is not implemented. It found problems I had not written down anywhere. These are the ones that matter:</p>
+            <ol>
+                <li><strong>Snooze swaps timestamps without a transaction.</strong> "Snooze" moves a customer one place back by swapping <code>CreatedAt</code> with the person behind them, in memory, with no lock. Two concurrent snoozes, or a snooze during a leave, can swap stale values.</li>
+                <li><strong>Several customers can be <code>in_progress</code> at once.</strong> The server never checks that only one customer is being served. Two devices tapping two customers will put both in progress.</li>
+                <li><strong>The nightly cleanup is silent.</strong> The reset job deletes rows directly in the database and emits no SignalR event, so a client left open overnight keeps showing ghost entries.</li>
+                <li><strong>Reconnects don't resync.</strong> The client uses automatic reconnect, but there is no <code>onreconnected</code> handler. After a reconnect the new connection is not in the group and the screen doesn't refetch, so a phone that slept can miss updates until a manual refresh.</li>
+                <li><strong>Events have no sequence numbers.</strong> A status change that arrives before the join event for the same customer is dropped, because the client doesn't have that customer yet.</li>
+                <li><strong>A push notification is sent before its "already sent" flag is saved</strong>, so a duplicate send is possible.</li>
+                <li><strong>There's no backplane.</strong> SignalR groups live in the memory of one server, so the app only works as a single instance. Scaling out would need Redis.</li>
+                <li><strong>Zero concurrency tests.</strong> My tests use an in-memory database and a mocked hub, which prove the normal paths and nothing about locks, transactions or real sockets.</li>
+            </ol>
+
+            <h4>What I'd fix first</h4>
+            <ol>
+                <li>Replace the timestamp swap in snooze with an explicit position (or a fractional index), inside a transaction.</li>
+                <li>Add an <code>onreconnected</code> handler that rejoins the group and refetches the full queue.</li>
+                <li>Enforce a single <code>in_progress</code> customer per queue, in the same transaction as the state change.</li>
+                <li>Write concurrency tests against a real PostgreSQL instance and a real hub connection.</li>
+                <li>Add the Redis backplane only when one server stops being enough.</li>
+            </ol>
+
+            <h4>What I took from it</h4>
+            <ul>
+                <li>Computing instead of storing (positions) removed a whole category of bugs.</li>
+                <li>Product friction beats technical purity: I deleted a verification step because real customers wouldn't use it.</li>
+                <li>Asking "what is not implemented?" found more than asking "does it work?".</li>
+            </ul>
+            <p>Next, I'm testing it in a real shop in Jenin, because that will teach me more than any amount of reading my own code.</p>`
+    },
+    {
         id: 1,
         date: 'Oct 1, 2026', tag: 'Dev Log', tags: ['devlog'],
         title: 'Building a Safe Logging Middleware for Node.js',

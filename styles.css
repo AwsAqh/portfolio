@@ -1245,6 +1245,59 @@ footer p {
     margin-bottom: 0.35rem;
 }
 
+.blog-modal-body ol {
+    margin: 0.4rem 0 1rem 1.4rem;
+}
+
+.blog-modal-body ol li {
+    margin-bottom: 0.45rem;
+}
+
+.blog-modal-body pre {
+    background: #09090e;
+    border: 1px solid var(--panel-border);
+    border-radius: 8px;
+    padding: 0.9rem 1.1rem;
+    margin: 0.8rem 0 1.2rem;
+    overflow-x: auto;
+    font-size: 0.82rem;
+    line-height: 1.55;
+}
+
+.blog-modal-body pre code {
+    background: transparent;
+    color: #e2e8f0;
+    padding: 0;
+    border-radius: 0;
+    font-size: 1em;
+    display: block;
+    white-space: pre;
+}
+
+.blog-modal-body table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 0.8rem 0 1.2rem;
+    font-size: 0.85rem;
+}
+
+.blog-modal-body th,
+.blog-modal-body td {
+    padding: 0.6rem 0.8rem;
+    text-align: left;
+    border: 1px solid var(--panel-border);
+}
+
+.blog-modal-body th {
+    background: rgba(255,255,255,0.04);
+    color: var(--text);
+    font-weight: 600;
+}
+
+.blog-modal-body tr:nth-child(even) td {
+    background: rgba(255,255,255,0.015);
+}
+
 .blog-modal-body code {
     background: rgba(59,130,246,0.1);
     color: var(--blue-light);
