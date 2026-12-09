@@ -23,6 +23,111 @@ const POST_FILTERS = [
 
 const BLOG_POSTS = [
     {
+        id: 8,
+        date: 'Dec 9, 2026', tag: 'Dev Log', tags: ['devlog'],
+        title: 'AgentGuard: a hard spend limit for AI agents, blocked before the model call',
+        excerpt: "Why I built AgentGuard, a TypeScript budget gate that estimates, reserves and blocks agent calls before they reach the model, how it handles parallel calls and loops, and what it still doesn't do.",
+        links: [
+            { label: 'Source on GitHub', url: 'https://github.com/AwsAqh/AgentGuard', icon: 'fab fa-github' },
+            { label: 'npm: @awsaqh/agentguard-core', url: 'https://www.npmjs.com/package/@awsaqh/agentguard-core', icon: 'fab fa-npm' }
+        ],
+        body: `
+            <p>An AI agent can repeat one mistake very quickly. A bad tool result, a retry policy that never gives up, and the agent keeps sending billable requests while nobody is watching.</p>
+            <p>Usage dashboards tell you what already happened. I wanted something that decides before the next request. That is AgentGuard: a budget gate for AI agents, written in TypeScript.</p>
+
+            <h4>Where the idea came from</h4>
+            <p>I built a tool called <a href="https://www.zerfai.com/" target="_blank" rel="noopener noreferrer">Zerfai</a> that reads public complaints and turns them into scored product ideas. AgentGuard is one of the ideas I picked from its list. The complaint behind it was simple: agent costs are hard to predict, and the damage shows up after the money is gone.</p>
+
+            <h4>The problem, in three parts</h4>
+            <ul>
+                <li><strong>A run can repeat.</strong> Model call, tool call, retry, model call again. Each loop is another chance to spend.</li>
+                <li><strong>Spend accumulates inside a run.</strong> An account total doesn't tell you which agent, customer or run is driving the cost.</li>
+                <li><strong>Detection arrives after the call.</strong> The enforcement decision has to happen before the next request, not in a report tomorrow.</li>
+            </ul>
+            <p>Many teams solve this with a proxy or gateway. For a small project or a local demo that is a lot of infrastructure, so AgentGuard works inside the application process and wraps supported SDK calls. No extra network hop, and the core package has no runtime dependencies.</p>
+
+            <h4>How it works: estimate, reserve, call, settle</h4>
+            <p>Every call goes through four steps:</p>
+            <ol>
+                <li><strong>Estimate.</strong> Count the input, set an output ceiling, and price the call. The estimate is deliberately available before the SDK sends anything.</li>
+                <li><strong>Reserve.</strong> Check every matching budget (global, per agent, per run) and reserve the estimated cost.</li>
+                <li><strong>Call.</strong> Invoke the provider only if every budget allows it. A denied call never reaches the provider.</li>
+                <li><strong>Settle.</strong> When the provider returns usage, reconcile the reservation against what was really used.</li>
+            </ol>
+            <p>The reservation formula is:</p>
+            <pre><code>estimated input tokens × input rate + output ceiling × output rate</code></pre>
+            <p>Details that mattered while building it:</p>
+            <ul>
+                <li>The output ceiling is the request's <code>max_tokens</code>, or 4,096 by default (with a warning once per model).</li>
+                <li>Money is stored as integer micro-USD, so there are no floating-point surprises when you add up many small amounts.</li>
+                <li>If there is no exact price for a model, a conservative fallback is used and a warning is shown.</li>
+            </ul>
+
+            <h4>A $0.01 run that blocks its fourth request</h4>
+            <p>This is the local demo with a fake provider: each call reserves $0.004 and settles at $0.003, with a run limit of $0.010.</p>
+            <div style="overflow-x: auto;">
+                <table>
+                    <thead>
+                        <tr><th>Call</th><th>Spent before</th><th>New reserve</th><th>Check total</th><th>Result</th></tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>1</td><td>$0.000</td><td>+ $0.004</td><td>$0.004</td><td>Admitted</td></tr>
+                        <tr><td>2</td><td>$0.003</td><td>+ $0.004</td><td>$0.007</td><td>Admitted</td></tr>
+                        <tr><td>3</td><td>$0.006</td><td>+ $0.004</td><td>$0.010</td><td>Admitted</td></tr>
+                        <tr><td>4</td><td>$0.009</td><td>+ $0.004</td><td>$0.013</td><td>Blocked</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <p>After three settlements, $0.009 is spent. The fourth estimate would take the run to $0.013, so the guard rejects it before the provider is invoked.</p>
+
+            <h4>Parallel calls: the race condition</h4>
+            <p>Agents often make several calls at once. If three calls all check "is there budget left?" at the same moment, all three see the same headroom and all three go ahead. The budget is spent three times.</p>
+            <p>The fix is to count active reservations as well as spent money. For every blocking budget, the store checks:</p>
+            <pre><code>spent + active holds + this request &lt;= limit</code></pre>
+            <p>The check and the reservation happen atomically, across all matching scopes at once, for example global $50, agent $10, run $1. The store options are an in-memory mutex, a file lock, Redis Lua scripts, or Postgres transaction locks, depending on whether you run one process or several.</p>
+            <p>If the store itself fails, the default is to block. Letting calls through on a storage error is an explicit opt-in (<code>failMode: "open"</code>).</p>
+
+            <h4>Catching loops</h4>
+            <p>A second, optional component, <code>LoopDetector</code>, watches for repeated behavior. It hashes the model, messages, tool name and arguments with SHA-256, and if the same fingerprint appears 4 times within 60 seconds, it throws a <code>LoopDetectedError</code>. There is also a default ceiling of 200 calls per run, and optional limits on steps, duration, cost velocity and repeated tool errors.</p>
+            <p>It keeps hashes and timestamps for matching, not your raw prompt text.</p>
+
+            <h4>What it does not do (yet)</h4>
+            <p>I'd rather say this than hide it.</p>
+            <ul>
+                <li><strong>Admission is exact, but estimates are not invoices.</strong> A reservation is an estimate, and real usage can be higher. In my stress scenario, a call reserved $0.010 and settled at $0.015, an overshoot of $0.005. Later calls see the settled amount, so the next call is checked against what was really spent.</li>
+                <li><strong>Missing usage keeps the reservation.</strong> If a call errors or the provider returns no usage, the conservative reservation stays.</li>
+                <li><strong>Streaming has a gap.</strong> The wrapper aborts and stops forwarding when the observed cost passes the reservation, but the provider may already have done the work.</li>
+                <li><strong>Process state.</strong> The in-memory store resets when the process exits. Use the file, Redis or Postgres store when persistence matters.</li>
+                <li><strong>No hosted product yet.</strong> The SDK, the event pipeline and a demo dashboard exist. Workspace signup, plans, billing and terms are not done, so there is nothing to buy.</li>
+            </ul>
+
+            <h4>How I built it</h4>
+            <p>I built most of AgentGuard with Codex, working from a long master prompt that described the design above. If you try it, treat it as an early version and tell me where it breaks.</p>
+
+            <h4>What's next</h4>
+            <ul>
+                <li>A hosted dashboard with workspaces and account controls</li>
+                <li>Validated pricing, limits and support terms before any paid launch</li>
+                <li>More adapters and stress tests for the concurrency paths</li>
+            </ul>
+
+            <h4>Try it</h4>
+            <pre><code>npm install @awsaqh/agentguard-core</code></pre>
+            <pre><code>import { createGuard, wrapOpenAI } from "@awsaqh/agentguard-core";
+
+const guard = createGuard({ budgets: [{ scope: "run", limit: 1 }] });
+const openai = wrapOpenAI(fakeOpenAI, guard, { agentId: "support-bot" });
+
+await guard.run({ runId: "provider-example" }, () =&gt;
+  openai.chat.completions.create({
+    model: "gpt-6.2-sol",
+    messages: [{ role: "user", content: "Hello" }],
+    max_tokens: 300,
+  }),
+);</code></pre>
+            <p>If AgentGuard is useful, a star on <a href="https://github.com/AwsAqh/AgentGuard" target="_blank" rel="noopener noreferrer">GitHub</a> helps other people find it. If it breaks, an issue helps me more.</p>`
+    },
+    {
         id: 7,
         date: 'Nov 10, 2026', tag: 'Dev Log', tags: ['devlog'],
         title: 'Building a real-time queue for barbershops: what works, and the race conditions I found in my own code',
