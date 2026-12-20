@@ -23,6 +23,60 @@ const POST_FILTERS = [
 
 const BLOG_POSTS = [
     {
+        id: 9,
+        date: 'Dec 20, 2026', tag: 'Dev Log', tags: ['devlog'],
+        title: 'I Built a Multi-Agent PR Reviewer. Its Most Useful Result Was a Bug in the Reviewer',
+        excerpt: 'PR Review Crew is a multi-agent code review system built with TypeScript, LangGraph and Zod. The most useful thing I learned came from testing it, which showed that my "critic" agent was letting duplicate findings through.',
+        links: [
+            { label: 'Source on GitHub', url: 'https://github.com/AwsAqh/pr-review-crew', icon: 'fab fa-github' },
+            { label: 'Fastify PR #7391', url: 'https://github.com/fastify/fastify/pull/7391', icon: 'fab fa-github' }
+        ],
+        body: `
+            <p>PR Review Crew is a multi-agent code review system built with TypeScript, LangGraph and Zod. The most useful thing I learned came from testing it, which showed that my "critic" agent was letting duplicate findings through.</p>
+
+            <h4>The idea</h4>
+            <p>Pull request review is a good fit for multiple agents because a good review involves different kinds of attention: hunting for bugs, checking security, and asking whether the change is tested. I wanted to see whether splitting those jobs across agents, then adding a skeptical checker, would produce better reviews than one prompt.</p>
+            <p>PR Review Crew works like this:</p>
+            <ul>
+                <li>A planner reads the diff and sets the review focus.</li>
+                <li>Bugs, security and tests agents examine the change in parallel.</li>
+                <li>A critic checks every proposed finding against the actual changed lines and rejects anything unsupported. It can send work back for one retry.</li>
+                <li>A human makes the final approve or reject decision. Nothing is posted to GitHub automatically.</li>
+            </ul>
+            <p>The stack is TypeScript, Express, LangGraph for orchestration, and Zod to validate every agent's output so malformed responses don't flow downstream.</p>
+
+            <h4>Keeping the cost under control</h4>
+            <p>Agent loops can quietly spend money, so I put <a href="https://github.com/AwsAqh/AgentGuard" target="_blank" rel="noopener noreferrer">AgentGuard</a>, my own spend-limit library, in front of every model call. Each run has a hard budget, and a call that would exceed it is blocked before it happens. For the real runs below the cap was $0.05.</p>
+            <p>One honest caveat: the cost figures in this post are the application's estimates, not provider billing. Input tokens come from prompt length, and output tokens are counted at the configured ceiling, so the estimate runs high.</p>
+
+            <h4>Running it on a real pull request</h4>
+            <p>I pointed it at <a href="https://github.com/fastify/fastify/pull/7391" target="_blank" rel="noopener noreferrer">Fastify PR #7391</a>.</p>
+            <p>My first attempt used a free 1.7B-parameter model. The planner finished, then every other agent hit its 60-second timeout. The run took 141 seconds and produced no verified findings. That told me nothing about review quality, only that a tiny model can't carry this workflow.</p>
+            <p>With GPT-4.1 Mini, all five agents finished in about 10 seconds for an estimated $0.018. The critic rejected the security and bug candidates and kept one medium-severity test coverage suggestion. In a later run from a fresh clone, the critic passed a speculative candidate. I read the PR's tests myself and rejected it. That is exactly what the human step is for.</p>
+
+            <h4>The evaluation that found a bug</h4>
+            <p>To test the crew properly, I built a harness with 15 planted bugs and 5 clean diffs, and compared a single reviewer against the crew.</p>
+            <p>The partial crew results looked bad: 3 matched bugs and 5 false positives, only 37.5% precision. My first guess was that the critic wasn't filtering at all.</p>
+            <p>I was wrong. When I read the saved findings, the five "false positives" were duplicate reports of the same three bugs, reported 3, 3 and 2 times. The critic was rejecting invalid findings but never deduplicating valid ones, because I hadn't told it to.</p>
+            <p>I fixed this in two layers:</p>
+            <ul>
+                <li>A prompt change telling the critic to keep one clear finding per defect.</li>
+                <li>A deterministic step after the critic that merges findings with the same file, overlapping line range and category. A prompt alone depends on the model complying, and code doesn't.</li>
+            </ul>
+            <p>I kept the scorer's duplicate penalty, since a reviewer reading five copies of the same finding would find that annoying too.</p>
+
+            <h4>What I don't know yet</h4>
+            <p>I haven't finished the full benchmark. The single reviewer scored 15 of 15 on recall, but my scorer only needs the right file and one diagnostic term, so that number is an upper bound, and the crew results above predate the dedupe fix. I can't say yet whether the crew beats a single reviewer, and the early data points the other way.</p>
+
+            <h4>What I took from this</h4>
+            <ul>
+                <li>Read the data before trusting your first theory. My explanation was plausible and wrong.</li>
+                <li>Don't count on a prompt for guarantees. Anything that must hold should be enforced in code.</li>
+                <li>A human checkpoint is a feature. The critic reduced noise, but I was the one who caught a bad suggestion.</li>
+            </ul>
+            <p>The code, README and a sanitized trace of the Fastify run are on GitHub: <a href="https://github.com/AwsAqh/pr-review-crew" target="_blank" rel="noopener noreferrer">AwsAqh/pr-review-crew</a>.</p>`
+    },
+    {
         id: 8,
         date: 'Dec 9, 2026', tag: 'Dev Log', tags: ['devlog'],
         title: 'AgentGuard: a hard spend limit for AI agents, blocked before the model call',
